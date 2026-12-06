@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "xh_can_bsp.h"
+#include "xh_ring.h"
 
 #ifdef XH_CAN_USE_CCM
 #include "xh_ccm_c.h"
