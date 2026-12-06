@@ -54,6 +54,7 @@ struct XH_CAN_BusState {
   XH_CAN_ChannelImpl *buckets[kBuckets];
   XH_CAN_TxItem txq[kTxQueueLen];
   uint32_t txq_count;
+  uint32_t last_recover_tick;
 };
 
 struct XH_CAN_ChannelImpl {
@@ -189,7 +190,9 @@ XH_Status XH_CAN_Start(void)
   }
   for (uint32_t i = 0u; i < s_bus_count; ++i) {
     XH_CAN_BusState &bus = s_buses[i];
-
+    if (bus.started) {
+      continue; /* 幂等：重复调用不重复启动硬件 */
+    }
     /* 收集去重后的设备 ID，生成过滤器规格 */
     XH_CAN_BSP_FilterSpec specs[16];
     uint8_t spec_count = 0u;
@@ -456,7 +459,20 @@ uint32_t XH_CAN_Read(void *channel, void *data, uint8_t *len_out)
 void XH_CAN_Poll(void)
 {
   for (uint32_t i = 0u; i < s_bus_count; ++i) {
-    PumpBus(&s_buses[i]);
+    XH_CAN_BusState &bus = s_buses[i];
+    if (!bus.started) {
+      continue;
+    }
+    /* bus-off 自动恢复：限速 100 ms 一次，避免总线持续故障时反复冲击 */
+    if (XH_CAN_BSP_IsBusOff(bus.index)) {
+      const uint32_t now = XH_OS_TickGet();
+      if ((now - bus.last_recover_tick) >= 100u) {
+        bus.last_recover_tick = now;
+        ++bus.stats.bus_off_count;
+        (void)XH_CAN_BSP_Recover(bus.index);
+      }
+    }
+    PumpBus(&bus);
   }
 }
 
