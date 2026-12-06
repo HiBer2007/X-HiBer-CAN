@@ -251,6 +251,17 @@ XH_Status XH_CAN_ChannelRegister(uint8_t bus_index,
   }
   XH_CAN_BusState &bus = s_buses[bus_index];
 
+  /* SUBID 模式：device_id 左移后必须仍落在 11 位标准帧 ID 之内 */
+  if (bus.id_mode == XH_CAN_ID_MODE_SUBID) {
+    const uint32_t max_id = (static_cast<uint32_t>(device_id) << bus.ch_bits) |
+                            ((1u << bus.ch_bits) - 1u);
+    if ((device_id > 0x7FFu) || (max_id > 0x7FFu)) {
+      return XH_STATUS_OUT_OF_RANGE;
+    }
+  } else if (device_id > 0x7FFu) {
+    return XH_STATUS_OUT_OF_RANGE;
+  }
+
   /* 自动分配信道号 */
   uint8_t ch_id;
   if (channel_id < 0) {
