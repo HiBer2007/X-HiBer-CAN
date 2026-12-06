@@ -1,6 +1,6 @@
 /**
  * @file    xh_can_bsp.h
- * @brief   X-HiBer-CAN BSP 内部接口（HAL1/HAL2 必须提供相同符号）。
+ * @brief   X-HiBer-CAN BSP 内部接口（HAL1/HAL2 必须提供完全相同的符号）。
  */
 #ifndef XH_CAN_BSP_H
 #define XH_CAN_BSP_H
@@ -11,20 +11,36 @@
 extern "C" {
 #endif
 
-/** @brief 使能总线硬件：时钟、GPIO、中断、启动 CAN。 */
-XH_Status XH_CAN_BSP_BusEnable(uint8_t bus_index, void *hcan, uint32_t bitrate);
+/** @brief 一条硬件过滤器规格（标准帧 11 位 ID）。 */
+typedef struct XH_CAN_BSP_FilterSpec {
+  uint16_t id;   /**< 期望匹配的 ID 位 */
+  uint16_t mask; /**< 1 = 必须匹配该位 */
+} XH_CAN_BSP_FilterSpec;
 
-/** @brief 规划并写入硬件过滤器（按已注册信道表）。 */
-XH_Status XH_CAN_BSP_SetFilters(uint8_t bus_index);
+/** @brief 绑定并启动一条总线（时钟/GPIO 由 CubeMX 的 MSP 负责）。 */
+XH_Status XH_CAN_BSP_BusEnable(uint8_t bus_index, void *hcan);
 
-/** @brief 启动总线（进入 normal 模式）。 */
+/** @brief 按规格表重写硬件过滤器（NULL/0 表示全部接收）。 */
+XH_Status XH_CAN_BSP_SetFilters(uint8_t bus_index,
+                                const XH_CAN_BSP_FilterSpec *specs,
+                                uint8_t count);
+
+/** @brief 启动总线（normal 模式）并打开 RX/TX 完成/错误中断。 */
 XH_Status XH_CAN_BSP_StartBus(uint8_t bus_index);
 
-/** @brief 立即发送一帧；无空闲 mailbox 时返回 XH_STATUS_BUSY。 */
-XH_Status XH_CAN_BSP_Transmit(uint8_t bus_index, uint32_t can_id, const uint8_t *data, uint8_t len);
+/** @brief 立即发送一帧；无空闲 mailbox 时返回 XH_STATUS_FULL。 */
+XH_Status XH_CAN_BSP_Transmit(uint8_t bus_index, uint32_t std_id, const uint8_t *data, uint8_t len);
 
-/** @brief 中断入口：读取 RX FIFO 并交给模块层分发。 */
-void XH_CAN_BSP_IrqHandler(uint8_t bus_index);
+/** @brief 查询总线是否处于 bus-off。 */
+bool XH_CAN_BSP_IsBusOff(uint8_t bus_index);
+
+/** @brief 从 bus-off 恢复（重新启动总线）。 */
+XH_Status XH_CAN_BSP_Recover(uint8_t bus_index);
+
+/* ---- 下列钩子由模块层实现，BSP 在 HAL 回调里调用 ---- */
+void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t std_id, const uint8_t *data, uint8_t len);
+void XH_CAN_OnTxComplete(uint8_t bus_index);
+void XH_CAN_OnBusError(uint8_t bus_index, uint32_t error_code);
 
 #ifdef __cplusplus
 } /* extern "C" */

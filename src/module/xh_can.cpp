@@ -1,12 +1,144 @@
 /**
  * @file    xh_can.cpp
- * @brief   X-HiBer-CAN 模块层：信道表、过滤器规划、收发调度。
+ * @brief   X-HiBer-CAN 模块层：总线/信道管理、O(1) 分发、发送排队、统计。
  *
- * M0 阶段：接口骨架，所有操作返回 XH_STATUS_NOT_SUPPORT。
- * M2 阶段：实现信道注册/分发、TX 排队、bus-off 恢复与统计。
+ * 设计要点：
+ *   - 信道表按「设备 ID 低 6 位」分桶，同桶内链式匹配，平均 O(1)；
+ *   - 接收在中断上下文完成解包与分发（回调直调 / 入 SPSC 环）；
+ *   - 发送优先直接进空 mailbox，mailbox 满时按信道优先级入队，由 TX 完成中断续发；
+ *   - 缓冲区优先取自 CCM（`XH_CAN_USE_CCM=1` 且 CCM 库已初始化），否则用内置静态区；
+ *   - 所有 HAL 细节都在 BSP 层，本文件不包含任何 HAL 头。
  */
 #include "xh_can.hpp"
 
+#include <cstring>
+
+#include "xh_can_bsp.h"
+
+#ifdef XH_CAN_USE_CCM
+#include "xh_ccm_c.h"
+#endif
+
+namespace {
+
+/* ------------------------------------------------------------------------- */
+/* 容量配置（编译期常量，无动态分配）                                        */
+/* ------------------------------------------------------------------------- */
+constexpr uint32_t kMaxBuses = 2u;
+constexpr uint32_t kMaxChannels = 32u;
+constexpr uint32_t kBuckets = 64u;
+constexpr uint32_t kNameMax = 24u;
+constexpr uint32_t kTxQueueLen = 16u;
+constexpr uint32_t kRxArenaBytes = 4096u;
+constexpr uint32_t kDefaultRingBytes = 256u;
+
+struct XH_CAN_BusState;
+struct XH_CAN_ChannelImpl;
+
+/** @brief 待发送帧。 */
+struct XH_CAN_TxItem {
+  uint32_t id;
+  uint8_t len;
+  uint8_t priority;
+  uint8_t data[8];
+};
+
+struct XH_CAN_BusState {
+  void *hcan;
+  XH_CAN_IdMode id_mode;
+  uint8_t ch_bits;
+  uint8_t index;
+  bool started;
+  XH_CAN_Stats stats;
+  XH_CAN_ChannelImpl *buckets[kBuckets];
+  XH_CAN_TxItem txq[kTxQueueLen];
+  uint32_t txq_count;
+};
+
+struct XH_CAN_ChannelImpl {
+  XH_CAN_ChannelImpl *next;
+  XH_CAN_BusState *bus;
+  char ns[kNameMax];
+  uint16_t device_id;
+  uint8_t ch_id;
+  uint8_t priority;
+  XH_CAN_RxMode rx_mode;
+  void (*on_rx)(void *channel, const uint8_t *data, uint8_t len);
+  void *on_rx_ctx;
+  XH_Base_ByteRing ring;
+  uint8_t *ring_mem;
+  uint32_t ring_cap;
+  uint32_t rx_frames;
+  uint32_t rx_dropped;
+};
+
+XH_CAN_BusState s_buses[kMaxBuses];
+uint32_t s_bus_count;
+XH_CAN_ChannelImpl s_channels[kMaxChannels];
+uint32_t s_channel_count;
+bool s_initialized;
+
+/* 未启用 CCM 时的接收缓冲静态区 */
+uint8_t s_rx_arena[kRxArenaBytes];
+uint32_t s_rx_arena_used;
+
+bool CopyName(char *dst, uint32_t cap, const char *src)
+{
+  if ((dst == nullptr) || (cap == 0u) || (src == nullptr)) {
+    return false;
+  }
+  uint32_t i = 0u;
+  for (; (i + 1u) < cap && src[i] != '\0'; ++i) {
+    dst[i] = src[i];
+  }
+  dst[i] = '\0';
+  return (src[i] == '\0');
+}
+
+uint8_t *AllocRxBuffer(uint32_t size, bool use_ccm)
+{
+#ifdef XH_CAN_USE_CCM
+  if (use_ccm) {
+    void *p = XH_CCM_AllocAligned(size, 8u);
+    if (p != nullptr) {
+      return static_cast<uint8_t *>(p);
+    }
+  }
+#else
+  (void)use_ccm;
+#endif
+  const uint32_t aligned = (size + 7u) & ~7u;
+  if ((s_rx_arena_used + aligned) > kRxArenaBytes) {
+    return nullptr;
+  }
+  uint8_t *p = &s_rx_arena[s_rx_arena_used];
+  s_rx_arena_used += aligned;
+  return p;
+}
+
+inline uint32_t BucketOf(uint16_t device_id)
+{
+  return static_cast<uint32_t>(device_id) & (kBuckets - 1u);
+}
+
+XH_CAN_ChannelImpl *FindChannel(XH_CAN_BusState *bus, uint16_t device_id, uint8_t ch_id)
+{
+  if (bus == nullptr) {
+    return nullptr;
+  }
+  for (XH_CAN_ChannelImpl *c = bus->buckets[BucketOf(device_id)]; c != nullptr; c = c->next) {
+    if ((c->device_id == device_id) && (c->ch_id == ch_id)) {
+      return c;
+    }
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+/* ------------------------------------------------------------------------- */
+/* 初始化与启动                                                              */
+/* ------------------------------------------------------------------------- */
 const char *XH_CAN_Version(void)
 {
   return "0.1.0";
@@ -14,15 +146,92 @@ const char *XH_CAN_Version(void)
 
 XH_Status XH_CAN_Init(const XH_CAN_Config *cfg)
 {
-  (void)cfg;
-  return XH_STATUS_NOT_SUPPORT;
+  if ((cfg == nullptr) || (cfg->buses == nullptr) || (cfg->bus_count == 0u)) {
+    return XH_STATUS_ARG_ERR;
+  }
+  if (cfg->bus_count > kMaxBuses) {
+    return XH_STATUS_SIZE_ERR;
+  }
+
+  std::memset(s_buses, 0, sizeof(s_buses));
+  std::memset(s_channels, 0, sizeof(s_channels));
+  s_bus_count = cfg->bus_count;
+  s_channel_count = 0u;
+  s_rx_arena_used = 0u;
+
+  for (uint32_t i = 0u; i < cfg->bus_count; ++i) {
+    const XH_CAN_BusCfg &in = cfg->buses[i];
+    XH_CAN_BusState &bus = s_buses[i];
+    bus.index = static_cast<uint8_t>(i);
+    bus.id_mode = in.id_mode;
+    bus.ch_bits = in.ch_bits;
+    if (in.id_mode == XH_CAN_ID_MODE_SUBID) {
+      if ((in.ch_bits == 0u) || (in.ch_bits > 8u)) {
+        return XH_STATUS_ARG_ERR;
+      }
+    } else {
+      bus.ch_bits = 0u;
+    }
+    const XH_Status status = XH_CAN_BSP_BusEnable(static_cast<uint8_t>(i), in.hcan);
+    if (status != XH_STATUS_OK) {
+      return status;
+    }
+  }
+  s_initialized = true;
+  return XH_STATUS_OK;
 }
 
 XH_Status XH_CAN_Start(void)
 {
-  return XH_STATUS_NOT_SUPPORT;
+  if (!s_initialized) {
+    return XH_STATUS_STATE_ERR;
+  }
+  for (uint32_t i = 0u; i < s_bus_count; ++i) {
+    XH_CAN_BusState &bus = s_buses[i];
+
+    /* 收集去重后的设备 ID，生成过滤器规格 */
+    XH_CAN_BSP_FilterSpec specs[16];
+    uint8_t spec_count = 0u;
+    const uint16_t device_bits =
+        static_cast<uint16_t>((1u << bus.ch_bits) - 1u); /* TAG 模式为 0 */
+    for (uint32_t k = 0u; (k < kMaxChannels) && (spec_count < 16u); ++k) {
+      XH_CAN_ChannelImpl &ch = s_channels[k];
+      if ((ch.bus != &bus) || (ch.ring_mem == nullptr)) {
+        continue;
+      }
+      const uint16_t base = static_cast<uint16_t>((ch.device_id << bus.ch_bits) & 0x7FFu);
+      bool seen = false;
+      for (uint8_t s = 0u; s < spec_count; ++s) {
+        if (specs[s].id == base) {
+          seen = true;
+          break;
+        }
+      }
+      if (seen) {
+        continue;
+      }
+      specs[spec_count].id = base;
+      specs[spec_count].mask = static_cast<uint16_t>(0x7FFu & ~device_bits);
+      ++spec_count;
+    }
+
+    XH_Status status = XH_CAN_BSP_SetFilters(bus.index, (spec_count != 0u) ? specs : nullptr,
+                                             spec_count);
+    if (status != XH_STATUS_OK) {
+      return status;
+    }
+    status = XH_CAN_BSP_StartBus(bus.index);
+    if (status != XH_STATUS_OK) {
+      return status;
+    }
+    bus.started = true;
+  }
+  return XH_STATUS_OK;
 }
 
+/* ------------------------------------------------------------------------- */
+/* 信道注册与查找                                                            */
+/* ------------------------------------------------------------------------- */
 XH_Status XH_CAN_ChannelRegister(uint8_t bus_index,
                                  const char *ns,
                                  uint16_t device_id,
@@ -30,51 +239,300 @@ XH_Status XH_CAN_ChannelRegister(uint8_t bus_index,
                                  const XH_CAN_ChannelCfg *cfg,
                                  void **out)
 {
-  (void)bus_index;
-  (void)ns;
-  (void)device_id;
-  (void)channel_id;
-  (void)cfg;
-  if (out != nullptr) {
-    *out = nullptr;
+  if (!s_initialized || (bus_index >= s_bus_count)) {
+    return XH_STATUS_ARG_ERR;
   }
-  return XH_STATUS_NOT_SUPPORT;
+  if (s_channel_count >= kMaxChannels) {
+    return XH_STATUS_NO_MEM;
+  }
+  XH_CAN_BusState &bus = s_buses[bus_index];
+
+  /* 自动分配信道号 */
+  uint8_t ch_id;
+  if (channel_id < 0) {
+    uint8_t candidate = 0u;
+    const uint32_t limit = (bus.id_mode == XH_CAN_ID_MODE_SUBID) ? (1u << bus.ch_bits) : 256u;
+    for (; candidate < limit; ++candidate) {
+      if (FindChannel(&bus, device_id, candidate) == nullptr) {
+        break;
+      }
+    }
+    if (candidate >= limit) {
+      return XH_STATUS_FULL;
+    }
+    ch_id = candidate;
+  } else {
+    const uint32_t limit = (bus.id_mode == XH_CAN_ID_MODE_SUBID) ? (1u << bus.ch_bits) : 256u;
+    if (static_cast<uint32_t>(channel_id) >= limit) {
+      return XH_STATUS_OUT_OF_RANGE;
+    }
+    if (FindChannel(&bus, device_id, static_cast<uint8_t>(channel_id)) != nullptr) {
+      return XH_STATUS_STATE_ERR; /* 重复注册 */
+    }
+    ch_id = static_cast<uint8_t>(channel_id);
+  }
+
+  XH_CAN_ChannelImpl &ch = s_channels[s_channel_count];
+  std::memset(&ch, 0, sizeof(ch));
+  ch.bus = &bus;
+  ch.device_id = device_id;
+  ch.ch_id = ch_id;
+  ch.rx_mode = (cfg != nullptr) ? cfg->rx_mode : XH_CAN_RX_MODE_RING;
+  ch.priority = (cfg != nullptr) ? cfg->priority : 0u;
+  ch.on_rx = (cfg != nullptr) ? cfg->on_rx : nullptr;
+  ch.on_rx_ctx = (cfg != nullptr) ? cfg->on_rx_ctx : nullptr;
+  CopyName(ch.ns, kNameMax, ns);
+
+  uint32_t ring_size = (cfg != nullptr) ? cfg->rx_ring_size : 0u;
+  if (ring_size == 0u) {
+    ring_size = kDefaultRingBytes;
+  }
+  const bool use_ccm = (cfg != nullptr) && cfg->use_ccm;
+  ch.ring_mem = AllocRxBuffer(ring_size, use_ccm);
+  if (ch.ring_mem == nullptr) {
+    return XH_STATUS_NO_MEM;
+  }
+  if (XH_Base_ByteRingInit(&ch.ring, ch.ring_mem, ring_size) != XH_STATUS_OK) {
+    return XH_STATUS_INIT_ERR;
+  }
+  ch.ring_cap = XH_Base_ByteRingCapacity(&ch.ring);
+
+  /* 挂到桶链 */
+  const uint32_t bucket = BucketOf(device_id);
+  ch.next = bus.buckets[bucket];
+  bus.buckets[bucket] = &ch;
+  ++s_channel_count;
+
+  if (out != nullptr) {
+    *out = &ch;
+  }
+  return XH_STATUS_OK;
 }
 
 void *XH_CAN_ChannelFind(uint8_t bus_index, const char *ns)
 {
-  (void)bus_index;
-  (void)ns;
+  if (!s_initialized || (bus_index >= s_bus_count) || (ns == nullptr)) {
+    return nullptr;
+  }
+  for (uint32_t i = 0u; i < s_channel_count; ++i) {
+    XH_CAN_ChannelImpl &ch = s_channels[i];
+    if ((ch.bus == &s_buses[bus_index]) && (std::strcmp(ch.ns, ns) == 0)) {
+      return &ch;
+    }
+  }
   return nullptr;
 }
 
+/* ------------------------------------------------------------------------- */
+/* 发送                                                                      */
+/* ------------------------------------------------------------------------- */
+namespace {
+
+/** 把信道句柄 + 用户数据编码成 (CAN ID, 8 字节载荷, DLC)。 */
+bool EncodeFrame(XH_CAN_ChannelImpl *ch, const void *data, uint8_t len, uint32_t *out_id,
+                 uint8_t *out_payload, uint8_t *out_len)
+{
+  if ((ch == nullptr) || (data == nullptr)) {
+    return false;
+  }
+  const XH_CAN_BusState &bus = *ch->bus;
+  if (bus.id_mode == XH_CAN_ID_MODE_TAG) {
+    if (len > 7u) {
+      return false;
+    }
+    out_payload[0] = ch->ch_id;
+    std::memcpy(out_payload + 1, data, len);
+    *out_len = static_cast<uint8_t>(len + 1u);
+    *out_id = ch->device_id & 0x7FFu;
+  } else {
+    if (len > 8u) {
+      return false;
+    }
+    std::memcpy(out_payload, data, len);
+    *out_len = len;
+    *out_id = (static_cast<uint32_t>(ch->device_id) << bus.ch_bits) |
+              (ch->ch_id & ((1u << bus.ch_bits) - 1u));
+  }
+  return true;
+}
+
+bool Enqueue(XH_CAN_BusState *bus, uint32_t id, const uint8_t *payload, uint8_t len, uint8_t priority)
+{
+  if (bus->txq_count >= kTxQueueLen) {
+    return false;
+  }
+  /* 插入位置：优先级高的排前面，同优先级保持先进先出 */
+  uint32_t pos = bus->txq_count;
+  while ((pos > 0u) && (bus->txq[pos - 1u].priority < priority)) {
+    bus->txq[pos] = bus->txq[pos - 1u];
+    --pos;
+  }
+  XH_CAN_TxItem &item = bus->txq[pos];
+  item.id = id;
+  item.len = len;
+  item.priority = priority;
+  std::memcpy(item.data, payload, len);
+  ++bus->txq_count;
+  return true;
+}
+
+/** 尽量把队列里的帧推出去。 */
+void PumpBus(XH_CAN_BusState *bus)
+{
+  while (bus->txq_count > 0u) {
+    XH_CAN_TxItem &item = bus->txq[0];
+    if (XH_CAN_BSP_Transmit(bus->index, item.id, item.data, item.len) != XH_STATUS_OK) {
+      break;
+    }
+    for (uint32_t i = 1u; i < bus->txq_count; ++i) {
+      bus->txq[i - 1u] = bus->txq[i];
+    }
+    --bus->txq_count;
+    ++bus->stats.tx_frames;
+  }
+}
+
+}  // namespace
+
 XH_Status XH_CAN_Write(void *channel, const void *data, uint8_t len, uint32_t timeout_ms)
 {
-  (void)channel;
-  (void)data;
-  (void)len;
-  (void)timeout_ms;
-  return XH_STATUS_NOT_SUPPORT;
+  (void)timeout_ms; /* M2：不阻塞等待队列空位，返回 FULL 由调用方重试 */
+  auto *ch = static_cast<XH_CAN_ChannelImpl *>(channel);
+  if ((ch == nullptr) || !s_initialized) {
+    return XH_STATUS_PTR_NULL;
+  }
+  uint32_t id = 0u;
+  uint8_t payload[8] = {0};
+  uint8_t dlc = 0u;
+  if (!EncodeFrame(ch, data, len, &id, payload, &dlc)) {
+    return XH_STATUS_SIZE_ERR;
+  }
+
+  if (!ch->bus->started) {
+    return XH_STATUS_STATE_ERR;
+  }
+  /* 先尝试直接进 mailbox */
+  if ((ch->bus->txq_count == 0u) &&
+      (XH_CAN_BSP_Transmit(ch->bus->index, id, payload, dlc) == XH_STATUS_OK)) {
+    ++ch->bus->stats.tx_frames;
+    return XH_STATUS_OK;
+  }
+  if (!Enqueue(ch->bus, id, payload, dlc, ch->priority)) {
+    ++ch->bus->stats.tx_dropped;
+    return XH_STATUS_FULL;
+  }
+  return XH_STATUS_OK;
 }
 
 uint32_t XH_CAN_Read(void *channel, void *data, uint8_t *len_out)
 {
-  (void)channel;
-  (void)data;
-  (void)len_out;
-  return 0u;
+  if ((channel == nullptr) || (data == nullptr) || (len_out == nullptr)) {
+    return 0u;
+  }
+  auto *ch = static_cast<XH_CAN_ChannelImpl *>(channel);
+  uint32_t available = XH_Base_ByteRingSize(&ch->ring);
+  if (available == 0u) {
+    *len_out = 0u;
+    return 0u;
+  }
+  /* 环里存的是「长度字节 + 载荷」，每次读一帧 */
+  uint8_t dlc = 0u;
+  if (XH_Base_ByteRingRead(&ch->ring, &dlc, 1u) != 1u) {
+    *len_out = 0u;
+    return 0u;
+  }
+  if (dlc > 8u) {
+    dlc = 8u;
+  }
+  if (XH_Base_ByteRingRead(&ch->ring, data, dlc) != dlc) {
+    *len_out = 0u;
+    return 0u;
+  }
+  *len_out = dlc;
+  return dlc;
 }
 
 void XH_CAN_Poll(void)
 {
+  for (uint32_t i = 0u; i < s_bus_count; ++i) {
+    PumpBus(&s_buses[i]);
+  }
 }
 
 XH_Status XH_CAN_GetStats(uint8_t bus_index, XH_CAN_Stats *out)
 {
-  (void)bus_index;
   if (out == nullptr) {
     return XH_STATUS_PTR_NULL;
   }
-  *out = XH_CAN_Stats{};
-  return XH_STATUS_NOT_SUPPORT;
+  if (bus_index >= s_bus_count) {
+    return XH_STATUS_ARG_ERR;
+  }
+  *out = s_buses[bus_index].stats;
+  return XH_STATUS_OK;
+}
+
+/* ------------------------------------------------------------------------- */
+/* BSP 回调（中断上下文）                                                    */
+/* ------------------------------------------------------------------------- */
+void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t std_id, const uint8_t *data, uint8_t len)
+{
+  if (bus_index >= s_bus_count) {
+    return;
+  }
+  XH_CAN_BusState &bus = s_buses[bus_index];
+  ++bus.stats.rx_frames;
+
+  uint16_t device_id;
+  uint8_t ch_id;
+  const uint8_t *payload;
+  uint8_t plen;
+  if (bus.id_mode == XH_CAN_ID_MODE_TAG) {
+    if (len < 1u) {
+      ++bus.stats.rx_dropped;
+      return;
+    }
+    device_id = static_cast<uint16_t>(std_id & 0x7FFu);
+    ch_id = data[0];
+    payload = data + 1;
+    plen = static_cast<uint8_t>(len - 1u);
+  } else {
+    device_id = static_cast<uint16_t>((std_id >> bus.ch_bits) & 0x7FFu);
+    ch_id = static_cast<uint8_t>(std_id & ((1u << bus.ch_bits) - 1u));
+    payload = data;
+    plen = len;
+  }
+
+  XH_CAN_ChannelImpl *ch = FindChannel(&bus, device_id, ch_id);
+  if (ch == nullptr) {
+    ++bus.stats.rx_dropped;
+    return;
+  }
+  ++ch->rx_frames;
+
+  if (ch->rx_mode == XH_CAN_RX_MODE_CALLBACK && ch->on_rx != nullptr) {
+    ch->on_rx((ch->on_rx_ctx != nullptr) ? ch->on_rx_ctx : ch, payload, plen);
+    return;
+  }
+  /* 环形缓冲：先写长度再写数据，保证读侧能整体取出一帧 */
+  if ((XH_Base_ByteRingFree(&ch->ring) < (static_cast<uint32_t>(plen) + 1u)) ||
+      (XH_Base_ByteRingWrite(&ch->ring, &plen, 1u) != 1u) ||
+      (XH_Base_ByteRingWrite(&ch->ring, payload, plen) != plen)) {
+    ++ch->rx_dropped;
+    ++bus.stats.rx_dropped;
+  }
+}
+
+void XH_CAN_OnTxComplete(uint8_t bus_index)
+{
+  if (bus_index < s_bus_count) {
+    PumpBus(&s_buses[bus_index]);
+  }
+}
+
+void XH_CAN_OnBusError(uint8_t bus_index, uint32_t error_code)
+{
+  if (bus_index >= s_bus_count) {
+    return;
+  }
+  s_buses[bus_index].stats.last_error = error_code;
 }

@@ -45,6 +45,11 @@ set_target_properties(xhiber_can PROPERTIES
     POSITION_INDEPENDENT_CODE OFF
 )
 
+if(XH_CAN_USE_CCM)
+    target_compile_definitions(xhiber_can PUBLIC XH_CAN_USE_CCM=1)
+    target_link_libraries(xhiber_can PUBLIC xhiber_ccm)
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(xhiber_can PRIVATE -Wall -Wextra)
 endif()

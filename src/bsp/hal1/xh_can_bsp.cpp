@@ -1,38 +1,228 @@
 /**
  * @file    xh_can_bsp.cpp
- * @brief   X-HiBer-CAN 的 BSP 层（HAL1，STM32Cube HAL）。
+ * @brief   X-HiBer-CAN 的 BSP 层（HAL1，STM32 bxCAN）。
  *
- * M0 阶段：骨架。M2 阶段实现 bxCAN 过滤器规划、TX mailbox 管理与 bus-off 恢复。
+ * 唯一允许出现 HAL/CAN 寄存器与过滤器细节的地方。
+ * RX：FIFO0 中断 → 逐帧取出 → 交给模块层分发。
+ * TX：mailbox + TX 完成中断 → 通知模块层继续泵队列。
+ * bus-off：本层检测并提供恢复入口（CubeMX 里 AutoBusOff 关闭）。
  */
 #include "xh_can_bsp.h"
 
-XH_Status XH_CAN_BSP_BusEnable(uint8_t bus_index, void *hcan, uint32_t bitrate)
+#include "main.h"
+#include "can.h"
+
+namespace {
+
+constexpr uint32_t kBusCount = 2u;
+
+CAN_HandleTypeDef *s_hcan[kBusCount];
+uint8_t s_next_bank[kBusCount] = {0u, 14u}; /* CAN1: 0..13, CAN2: 14..27 */
+bool s_started[kBusCount];
+
+/** 由 HAL 句柄反查总线下标。 */
+uint8_t IndexOf(const CAN_HandleTypeDef *hcan)
 {
-  (void)bus_index;
-  (void)hcan;
-  (void)bitrate;
-  return XH_STATUS_NOT_SUPPORT;
+  for (uint8_t i = 0u; i < kBusCount; ++i) {
+    if (s_hcan[i] == hcan) {
+      return i;
+    }
+  }
+  return 0xFFu;
 }
 
-XH_Status XH_CAN_BSP_SetFilters(uint8_t bus_index)
+XH_Status MapHal(HAL_StatusTypeDef status)
 {
-  (void)bus_index;
-  return XH_STATUS_NOT_SUPPORT;
+  return (status == HAL_OK) ? XH_STATUS_OK : XH_STATUS_FAILED;
+}
+
+}  // namespace
+
+XH_Status XH_CAN_BSP_BusEnable(uint8_t bus_index, void *hcan)
+{
+  if ((bus_index >= kBusCount) || (hcan == nullptr)) {
+    return XH_STATUS_ARG_ERR;
+  }
+  s_hcan[bus_index] = static_cast<CAN_HandleTypeDef *>(hcan);
+  s_next_bank[bus_index] = (bus_index == 0u) ? 0u : 14u;
+  s_started[bus_index] = false;
+  return XH_STATUS_OK;
+}
+
+XH_Status XH_CAN_BSP_SetFilters(uint8_t bus_index,
+                                const XH_CAN_BSP_FilterSpec *specs,
+                                uint8_t count)
+{
+  if (bus_index >= kBusCount) {
+    return XH_STATUS_ARG_ERR;
+  }
+  CAN_HandleTypeDef *hcan = s_hcan[bus_index];
+  if (hcan == nullptr) {
+    return XH_STATUS_STATE_ERR;
+  }
+
+  const uint8_t bank_limit = (bus_index == 0u) ? 14u : 28u;
+
+  if ((specs == nullptr) || (count == 0u)) {
+    /* 未注册信道：放行全部标准帧，便于调试 */
+    CAN_FilterTypeDef filter;
+    for (uint32_t i = 0u; i < sizeof(filter); ++i) {
+      reinterpret_cast<uint8_t *>(&filter)[i] = 0u;
+    }
+    filter.FilterBank = s_next_bank[bus_index];
+    filter.FilterMode = CAN_FILTERMODE_IDMASK;
+    filter.FilterScale = CAN_FILTERSCALE_32BIT;
+    filter.FilterIdHigh = 0u;
+    filter.FilterIdLow = 0u;
+    filter.FilterMaskIdHigh = 0u;
+    filter.FilterMaskIdLow = 0u;
+    filter.FilterFIFOAssignment = CAN_RX_FIFO0;
+    filter.FilterActivation = ENABLE;
+    filter.SlaveStartFilterBank = 14u;
+    return MapHal(HAL_CAN_ConfigFilter(hcan, &filter));
+  }
+
+  for (uint8_t i = 0u; i < count; ++i) {
+    if (s_next_bank[bus_index] >= bank_limit) {
+      return XH_STATUS_NO_MEM; /* 过滤器 bank 用尽 */
+    }
+    CAN_FilterTypeDef filter;
+    for (uint32_t k = 0u; k < sizeof(filter); ++k) {
+      reinterpret_cast<uint8_t *>(&filter)[k] = 0u;
+    }
+    filter.FilterBank = s_next_bank[bus_index];
+    filter.FilterMode = CAN_FILTERMODE_IDMASK;
+    filter.FilterScale = CAN_FILTERSCALE_32BIT;
+    /* 标准帧 ID 占据 32 位过滤器的高 11 位 */
+    filter.FilterIdHigh = static_cast<uint16_t>((specs[i].id << 5) & 0xFFFFu);
+    filter.FilterIdLow = 0u;
+    filter.FilterMaskIdHigh = static_cast<uint16_t>((specs[i].mask << 5) & 0xFFFFu);
+    filter.FilterMaskIdLow = 0u;
+    filter.FilterFIFOAssignment = CAN_RX_FIFO0;
+    filter.FilterActivation = ENABLE;
+    filter.SlaveStartFilterBank = 14u;
+    if (HAL_CAN_ConfigFilter(hcan, &filter) != HAL_OK) {
+      return XH_STATUS_FAILED;
+    }
+    ++s_next_bank[bus_index];
+  }
+  return XH_STATUS_OK;
 }
 
 XH_Status XH_CAN_BSP_StartBus(uint8_t bus_index)
 {
-  (void)bus_index;
-  return XH_STATUS_NOT_SUPPORT;
+  if (bus_index >= kBusCount) {
+    return XH_STATUS_ARG_ERR;
+  }
+  CAN_HandleTypeDef *hcan = s_hcan[bus_index];
+  if (hcan == nullptr) {
+    return XH_STATUS_STATE_ERR;
+  }
+  if (HAL_CAN_Start(hcan) != HAL_OK) {
+    return XH_STATUS_FAILED;
+  }
+  if (HAL_CAN_ActivateNotification(hcan,
+                                   CAN_IT_RX_FIFO0_MSG_PENDING | CAN_IT_TX_MAILBOX_EMPTY |
+                                       CAN_IT_ERROR) != HAL_OK) {
+    return XH_STATUS_FAILED;
+  }
+  s_started[bus_index] = true;
+  return XH_STATUS_OK;
 }
 
-XH_Status XH_CAN_BSP_Transmit(uint8_t bus_index, uint32_t can_id, const uint8_t *data, uint8_t len)
+XH_Status XH_CAN_BSP_Transmit(uint8_t bus_index, uint32_t std_id, const uint8_t *data, uint8_t len)
 {
-  (void)bus_index;
-  (void)can_id;
-  (void)data;
-  (void)len;
-  return XH_STATUS_NOT_SUPPORT;
+  if ((bus_index >= kBusCount) || (data == nullptr) || (len > 8u)) {
+    return XH_STATUS_ARG_ERR;
+  }
+  CAN_HandleTypeDef *hcan = s_hcan[bus_index];
+  if ((hcan == nullptr) || !s_started[bus_index]) {
+    return XH_STATUS_STATE_ERR;
+  }
+
+  CAN_TxHeaderTypeDef header;
+  for (uint32_t i = 0u; i < sizeof(header); ++i) {
+    reinterpret_cast<uint8_t *>(&header)[i] = 0u;
+  }
+  header.StdId = std_id & 0x7FFu;
+  header.ExtId = 0u;
+  header.IDE = CAN_ID_STD;
+  header.RTR = CAN_RTR_DATA;
+  header.DLC = len;
+  header.TransmitGlobalTime = DISABLE;
+
+  uint32_t mailbox = 0u;
+  const HAL_StatusTypeDef status =
+      HAL_CAN_AddTxMessage(hcan, &header, const_cast<uint8_t *>(data), &mailbox);
+  return (status == HAL_OK) ? XH_STATUS_OK : XH_STATUS_FULL;
+}
+
+bool XH_CAN_BSP_IsBusOff(uint8_t bus_index)
+{
+  if (bus_index >= kBusCount || s_hcan[bus_index] == nullptr) {
+    return false;
+  }
+  return HAL_CAN_GetState(s_hcan[bus_index]) == HAL_CAN_STATE_BUS_OFF;
+}
+
+XH_Status XH_CAN_BSP_Recover(uint8_t bus_index)
+{
+  if (bus_index >= kBusCount || s_hcan[bus_index] == nullptr) {
+    return XH_STATUS_ARG_ERR;
+  }
+  CAN_HandleTypeDef *hcan = s_hcan[bus_index];
+  (void)HAL_CAN_Stop(hcan);
+  return XH_CAN_BSP_StartBus(bus_index);
+}
+
+/* ------------------------------------------------------------------------- */
+/* HAL 回调：唯一与 HAL 事件对接的地方                                       */
+/* ------------------------------------------------------------------------- */
+extern "C" void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
+{
+  const uint8_t index = IndexOf(hcan);
+  if (index >= kBusCount) {
+    return;
+  }
+  CAN_RxHeaderTypeDef header;
+  uint8_t data[8];
+  while (HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &header, data) == HAL_OK) {
+    if (header.IDE == CAN_ID_STD) {
+      XH_CAN_OnRxFrame(index, header.StdId, data, static_cast<uint8_t>(header.DLC));
+    }
+  }
+}
+
+extern "C" void HAL_CAN_TxMailbox0CompleteCallback(CAN_HandleTypeDef *hcan)
+{
+  const uint8_t index = IndexOf(hcan);
+  if (index < kBusCount) {
+    XH_CAN_OnTxComplete(index);
+  }
+}
+
+extern "C" void HAL_CAN_TxMailbox1CompleteCallback(CAN_HandleTypeDef *hcan)
+{
+  const uint8_t index = IndexOf(hcan);
+  if (index < kBusCount) {
+    XH_CAN_OnTxComplete(index);
+  }
+}
+
+extern "C" void HAL_CAN_TxMailbox2CompleteCallback(CAN_HandleTypeDef *hcan)
+{
+  const uint8_t index = IndexOf(hcan);
+  if (index < kBusCount) {
+    XH_CAN_OnTxComplete(index);
+  }
+}
+
+extern "C" void HAL_CAN_ErrorCallback(CAN_HandleTypeDef *hcan)
+{
+  const uint8_t index = IndexOf(hcan);
+  if (index < kBusCount) {
+    XH_CAN_OnBusError(index, hcan->ErrorCode);
+  }
 }
 
 void XH_CAN_BSP_IrqHandler(uint8_t bus_index)
