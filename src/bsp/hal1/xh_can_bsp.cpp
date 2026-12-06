@@ -162,7 +162,11 @@ bool XH_CAN_BSP_IsBusOff(uint8_t bus_index)
   if (bus_index >= kBusCount || s_hcan[bus_index] == nullptr) {
     return false;
   }
-  return HAL_CAN_GetState(s_hcan[bus_index]) == HAL_CAN_STATE_BUS_OFF;
+  CAN_HandleTypeDef *hcan = s_hcan[bus_index];
+  /* bxCAN 的 bus-off 通过 ESR.BOFF 反映，HAL 在错误中断里也会置 ErrorCode */
+  const bool esr_boff = (hcan->Instance->ESR & CAN_ESR_BOFF) != 0u;
+  const bool err_boff = (hcan->ErrorCode & HAL_CAN_ERROR_BOF) != 0u;
+  return esr_boff || err_boff || (hcan->State == HAL_CAN_STATE_ERROR);
 }
 
 XH_Status XH_CAN_BSP_Recover(uint8_t bus_index)
