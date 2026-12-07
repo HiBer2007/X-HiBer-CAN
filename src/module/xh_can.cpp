@@ -55,6 +55,7 @@ struct XH_CAN_BusState {
   XH_CAN_ChannelImpl *buckets[kBuckets];
   XH_CAN_TxItem txq[kTxQueueLen];
   uint32_t txq_count;
+  volatile bool tx_pending; /**< 中断侧只置此标志，队列推进由线程 Poll 负责 */
   uint32_t last_recover_tick;
 };
 
@@ -502,6 +503,7 @@ void XH_CAN_Poll(void)
         (void)XH_CAN_BSP_Recover(bus.index);
       }
     }
+    bus.tx_pending = false;
     PumpBus(&bus);
   }
 }
@@ -575,8 +577,13 @@ void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8
 
 void XH_CAN_OnTxComplete(uint8_t bus_index)
 {
+  /* 中断上下文：**绝不能**在这里调用 PumpBus。
+     PumpBus 会移动发送队列元素并改写 txq_count，而线程侧同时可能在 Enqueue
+     里做同样的移位——两者并发会把 txq_count 写坏（实测表现：长跑后发送队列
+     永久"满"，Enqueue 恒失败、tx_dropped 无限增长，而外设邮箱全空、ESR=0）。
+     这里只置一个标志，真正的推进交给线程里的 XH_CAN_Poll()。 */
   if (bus_index < s_bus_count) {
-    PumpBus(&s_buses[bus_index]);
+    s_buses[bus_index].tx_pending = true;
   }
 }
 
