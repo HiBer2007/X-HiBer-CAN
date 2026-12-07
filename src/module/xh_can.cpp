@@ -496,7 +496,7 @@ void CanPoll(void)
     }
     /* bus-off 自动恢复：限速 100 ms 一次，避免总线持续故障时反复冲击 */
     if (XH_CAN_BSP_IsBusOff(bus.index)) {
-      const uint32_t now = XH_OS_TickGet();
+      const uint32_t now = XH_OS_v1_TickGet();
       if ((now - bus.last_recover_tick) >= 100u) {
         bus.last_recover_tick = now;
         ++bus.stats.bus_off_count;
