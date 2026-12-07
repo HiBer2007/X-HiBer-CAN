@@ -23,7 +23,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE xhiber_can)
 2. **Start**：在 RTOS 启动阶段（`MX_FREERTOS_Init` 的线程创建区）调用，
    按 Init 结构体里给定的优先级与栈创建内部线程。
 
-无 RTOS 时不调用 Start，改在主循环里调用 `XH_CAN_Poll()`。
+无 RTOS 时不调用 Start，改在主循环里调用 `XH_CAN_v1_Poll()`。
 
 ## 3. 最小示例
 
@@ -45,7 +45,7 @@ void App_Init(void)
       .use_ccm = true,
   };
   XH_CAN_Config cfg = { .buses = &bus, .bus_count = 1 };
-  XH_CAN_Init(&cfg);
+  XH_CAN_v1_Init(&cfg);
 
   XH_CAN_ChannelCfg ch_cfg = {
       .priority = 8,
@@ -55,18 +55,18 @@ void App_Init(void)
       .on_rx = OnMotor,
   };
   void *chassis = nullptr;
-  XH_CAN_ChannelRegister(0, "chassis:motor1", 0x201, 1, &ch_cfg, &chassis);
+  XH_CAN_v1_ChannelRegister(0, "chassis:motor1", 0x201, 1, &ch_cfg, &chassis);
 }
 
 void App_Start(void)   /* RTOS 线程创建区 */
 {
-  XH_CAN_Start();
+  XH_CAN_v1_Start();
 }
 
 void App_Send(void *chassis)
 {
   uint8_t payload[7] = {0};       /* TAG 模式：7 字节有效载荷 */
-  XH_CAN_Write(chassis, payload, sizeof(payload), 10);
+  XH_CAN_v1_Write(chassis, payload, sizeof(payload), 10);
 }
 ```
 
@@ -76,10 +76,10 @@ void App_Send(void *chassis)
 XH_OS_Config os_cfg = { .tick_fn = HAL_GetTick };
 XH_OS_Init(&os_cfg);
 
-XH_CAN_Init(&cfg);          /* 不调用 Start() */
+XH_CAN_v1_Init(&cfg);          /* 不调用 Start() */
 
 for (;;) {
-  XH_CAN_Poll();            /* 时序由你的主循环决定 */
+  XH_CAN_v1_Poll();            /* 时序由你的主循环决定 */
 }
 ```
 
@@ -90,4 +90,4 @@ for (;;) {
 | 收不到帧 | 硬件过滤器未覆盖该 ID | 检查注册时的 `device_id` 与 `id_mode` |
 | 多信道串扰 | 两条信道使用了同一 (device_id, channel_id) | 注册时保证唯一，或让 `channel_id < 0` 自动分配 |
 | 发送返回 `XH_STATUS_FULL` | mailbox 与发送队列都满 | 降低发送频率，或提高该信道 `priority` |
-| `XH_CAN_Init` 返回 `XH_STATUS_INIT_ERR` | `hcan` 未初始化或波特率不符 | 先 `MX_CAN1_Init()`，`bitrate` 与实际配置一致 |
+| `XH_CAN_v1_Init` 返回 `XH_STATUS_INIT_ERR` | `hcan` 未初始化或波特率不符 | 先 `MX_CAN1_Init()`，`bitrate` 与实际配置一致 |

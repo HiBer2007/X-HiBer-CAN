@@ -21,8 +21,8 @@ TAG 模式不占用 ID 空间，信道数最多 256；SUBID 模式不占用载�
 
 - **接收两种模式**：`XH_CAN_RX_MODE_RING`（中断写无锁环，线程读）或
   `XH_CAN_RX_MODE_CALLBACK`（中断里直接回调）。高吞吐场景用 RING，避免在中断里做重活。
-- **发送优先级队列**（64 深）：`XH_CAN_Write()` 按信道优先级插队，入队后立刻尝试推进邮箱。
-- **`XH_CAN_Poll()` 只做软件侧工作**：发送队列泵与 bus-off 恢复（限速 100 ms 一次），
+- **发送优先级队列**（64 深）：`XH_CAN_v1_Write()` 按信道优先级插队，入队后立刻尝试推进邮箱。
+- **`XH_CAN_v1_Poll()` 只做软件侧工作**：发送队列泵与 bus-off 恢复（限速 100 ms 一次），
   **不做任何硬件轮询**。`HAL_CAN_AddTxMessage()` 本身是邮箱投递，硬件非阻塞。
 - **bus-off 自动恢复**：检测 `ESR.BOFF` 后按限速重新初始化总线。
 - 收发缓冲可放 CCM（`use_ccm`），但 DMA 缓冲必须在主 RAM。
@@ -45,7 +45,7 @@ XH_CAN_BusCfg bus = {
     .use_ccm = true,
 };
 XH_CAN_Config cfg = {.buses = &bus, .bus_count = 1u};
-(void)XH_CAN_Init(&cfg);
+(void)XH_CAN_v1_Init(&cfg);
 
 XH_CAN_ChannelCfg ch = {
     .priority = 4u,
@@ -55,28 +55,28 @@ XH_CAN_ChannelCfg ch = {
     .rx_mode = XH_CAN_RX_MODE_RING,
 };
 void *handle = nullptr;
-(void)XH_CAN_ChannelRegister(0u, "a:0", 0x0A1u, 0u, &ch, &handle);
+(void)XH_CAN_v1_ChannelRegister(0u, "a:0", 0x0A1u, 0u, &ch, &handle);
 ```
 
 ```c
 /* 必须先把所有信道注册完，再启动总线——过滤器一次性配置 */
-(void)XH_CAN_Start();
+(void)XH_CAN_v1_Start();
 
 uint8_t payload[7] = {0};
-(void)XH_CAN_Write(handle, payload, sizeof(payload), 0u);
+(void)XH_CAN_v1_Write(handle, payload, sizeof(payload), 0u);
 
 uint8_t buf[8];
 uint8_t len = 0u;
-while (XH_CAN_Read(handle, buf, &len) > 0u) { /* 取一帧 */ }
+while (XH_CAN_v1_Read(handle, buf, &len) > 0u) { /* 取一帧 */ }
 
-XH_CAN_Poll();   /* 周期调用：队列泵 + bus-off 恢复 */
+XH_CAN_v1_Poll();   /* 周期调用：队列泵 + bus-off 恢复 */
 ```
 
 ## 必须注意的坑
 
 1. **两块板的 `device_id` 不能相同**。相同 ID 会让两端的发送在数据段互相干扰，
    在 `AutoRetransmission=DISABLE`（NART=1）下表现为约 3% 的稳定丢帧。实测换用不同 ID 后归零。
-2. **过滤器必须在 `XH_CAN_Start()` 之前配好**。启动后再注册信道，新信道的过滤器不会生效，
+2. **过滤器必须在 `XH_CAN_v1_Start()` 之前配好**。启动后再注册信道，新信道的过滤器不会生效，
    表现为该信道永远收不到数据。
 3. **SUBID 模式的 `device_id` 要小**：`device_id << ch_bits` 超过 `0x7FF` 会被截断成别的 ID，
    导致 ID 冲突；注册接口会校验并返回越界错误。
