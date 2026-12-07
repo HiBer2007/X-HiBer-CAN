@@ -384,7 +384,8 @@ bool EncodeFrame(XH_CAN_ChannelImpl *ch, const void *data, uint8_t len, uint32_t
   return true;
 }
 
-bool Enqueue(XH_CAN_BusState *bus, uint32_t id, bool extended, const uint8_t *payload, uint8_t len,`n             uint8_t priority)
+bool Enqueue(XH_CAN_BusState *bus, uint32_t id, bool extended, const uint8_t *payload, uint8_t len,
+             uint8_t priority)
 {
   if (bus->txq_count >= kTxQueueLen) {
     return false;
@@ -410,7 +411,8 @@ void PumpBus(XH_CAN_BusState *bus)
 {
   while (bus->txq_count > 0u) {
     XH_CAN_TxItem &item = bus->txq[0];
-    if (XH_CAN_BSP_Transmit(bus->index, item.id, item.extended, item.data, item.len) !=`n        XH_STATUS_OK) {
+    if (XH_CAN_BSP_Transmit(bus->index, item.id, item.extended, item.data, item.len) !=
+        XH_STATUS_OK) {
       break;
     }
     for (uint32_t i = 1u; i < bus->txq_count; ++i) {
@@ -517,7 +519,8 @@ XH_Status XH_CAN_GetStats(uint8_t bus_index, XH_CAN_Stats *out)
 /* ------------------------------------------------------------------------- */
 /* BSP 回调（中断上下文）                                                    */
 /* ------------------------------------------------------------------------- */
-void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8_t *data,`n                          uint8_t len)
+void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8_t *data,
+                          uint8_t len)
 {
   if (bus_index >= s_bus_count) {
     return;
