@@ -9,7 +9,7 @@ git submodule add https://github.com/HiBer2007/X-HiBer-CAN.git submodules/X-HiBe
 ```
 
 ```cmake
-add_subdirectory(submodules/X-HiBer-Base)
+add_subdirectory(submodules/X-HiBer-OS)
 add_subdirectory(submodules/X-HiBer-CAN)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE xhiber_can)
 ```

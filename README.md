@@ -30,7 +30,7 @@ TAG 模式不占用 ID 空间，信道数最多 256；SUBID 模式不占用载�
 ## 快速开始
 
 ```cmake
-add_subdirectory(submodules/X-HiBer-Base)
+add_subdirectory(submodules/X-HiBer-OS)
 add_subdirectory(submodules/X-HiBer-CCM)
 add_subdirectory(submodules/X-HiBer-CAN)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE xhiber_can)
