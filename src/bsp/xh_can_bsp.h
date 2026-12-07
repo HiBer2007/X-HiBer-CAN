@@ -43,10 +43,10 @@ bool XH_CAN_BSP_IsBusOff(uint8_t bus_index);
 XH_Status XH_CAN_BSP_Recover(uint8_t bus_index);
 
 /* ---- 下列钩子由模块层实现，BSP 在 HAL 回调里调用 ---- */
-void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8_t *data,
+void XH_CAN_v1_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8_t *data,
                       uint8_t len);
-void XH_CAN_OnTxComplete(uint8_t bus_index);
-void XH_CAN_OnBusError(uint8_t bus_index, uint32_t error_code);
+void XH_CAN_v1_OnTxComplete(uint8_t bus_index);
+void XH_CAN_v1_OnBusError(uint8_t bus_index, uint32_t error_code);
 
 #ifdef __cplusplus
 } /* extern "C" */

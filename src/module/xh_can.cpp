@@ -104,7 +104,7 @@ uint8_t *AllocRxBuffer(uint32_t size, bool use_ccm)
 {
 #ifdef XH_CAN_USE_CCM
   if (use_ccm) {
-    void *p = XH_CCM_AllocAligned(size, 8u);
+    void *p = XH_CCM_v1_AllocAligned(size, 8u);
     if (p != nullptr) {
       return static_cast<uint8_t *>(p);
     }
@@ -523,7 +523,7 @@ XH_Status CanGetStats(uint8_t bus_index, XH_CAN_Stats *out)
 /* ------------------------------------------------------------------------- */
 /* BSP 回调（中断上下文）                                                    */
 /* ------------------------------------------------------------------------- */
-void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8_t *data,
+void XH_CAN_v1_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8_t *data,
                           uint8_t len)
 {
   if (bus_index >= s_bus_count) {
@@ -575,7 +575,7 @@ void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8
   }
 }
 
-void XH_CAN_OnTxComplete(uint8_t bus_index)
+void XH_CAN_v1_OnTxComplete(uint8_t bus_index)
 {
   /* 中断上下文：**绝不能**在这里调用 PumpBus。
      PumpBus 会移动发送队列元素并改写 txq_count，而线程侧同时可能在 Enqueue
@@ -587,7 +587,7 @@ void XH_CAN_OnTxComplete(uint8_t bus_index)
   }
 }
 
-void XH_CAN_OnBusError(uint8_t bus_index, uint32_t error_code)
+void XH_CAN_v1_OnBusError(uint8_t bus_index, uint32_t error_code)
 {
   if (bus_index >= s_bus_count) {
     return;
@@ -641,15 +641,15 @@ uint32_t Channel::Read(void *data, uint8_t *len_out)
 // ===========================================================================
 extern "C" {
 
-XH_Status XH_CAN_Init(const XH_CAN_Config *cfg) { return XH::CAN::Bus::Init(cfg); }
-XH_Status XH_CAN_Start(void) { return XH::CAN::Bus::Start(); }
-void XH_CAN_Poll(void) { XH::CAN::Bus::Poll(); }
-XH_Status XH_CAN_GetStats(uint8_t bus_index, XH_CAN_Stats *out) {
+XH_Status XH_CAN_v1_Init(const XH_CAN_Config *cfg) { return XH::CAN::Bus::Init(cfg); }
+XH_Status XH_CAN_v1_Start(void) { return XH::CAN::Bus::Start(); }
+void XH_CAN_v1_Poll(void) { XH::CAN::Bus::Poll(); }
+XH_Status XH_CAN_v1_GetStats(uint8_t bus_index, XH_CAN_Stats *out) {
   return XH::CAN::Bus::Stats(bus_index, out);
 }
-const char *XH_CAN_Version(void) { return XH::CAN::Bus::Version(); }
+const char *XH_CAN_v1_Version(void) { return XH::CAN::Bus::Version(); }
 
-XH_Status XH_CAN_ChannelRegister(uint8_t bus_index, const char *ns, uint32_t device_id,
+XH_Status XH_CAN_v1_ChannelRegister(uint8_t bus_index, const char *ns, uint32_t device_id,
                                  int32_t channel_id, const XH_CAN_ChannelCfg *cfg, void **out)
 {
   XH::CAN::Channel ch;
@@ -660,15 +660,15 @@ XH_Status XH_CAN_ChannelRegister(uint8_t bus_index, const char *ns, uint32_t dev
   return st;
 }
 
-void *XH_CAN_ChannelFind(uint8_t bus_index, const char *ns) {
+void *XH_CAN_v1_ChannelFind(uint8_t bus_index, const char *ns) {
   return XH::CAN::Channel::Find(bus_index, ns).Handle();
 }
 
-XH_Status XH_CAN_Write(void *channel, const void *data, uint8_t len, uint32_t timeout_ms) {
+XH_Status XH_CAN_v1_Write(void *channel, const void *data, uint8_t len, uint32_t timeout_ms) {
   return XH::CAN::Channel(channel).Write(data, len, timeout_ms);
 }
 
-uint32_t XH_CAN_Read(void *channel, void *data, uint8_t *len_out) {
+uint32_t XH_CAN_v1_Read(void *channel, void *data, uint8_t *len_out) {
   return XH::CAN::Channel(channel).Read(data, len_out);
 }
 

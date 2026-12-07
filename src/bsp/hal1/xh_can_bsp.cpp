@@ -247,7 +247,7 @@ extern "C" void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
     const uint8_t dlc = static_cast<uint8_t>(rdtr & CAN_RDT0R_DLC);
     /* 释放 FIFO 输出邮箱，必须放在取完数据之后 */
     SET_BIT(can->RF0R, CAN_RF0R_RFOM0);
-    XH_CAN_OnRxFrame(index, id, extended, data, dlc);
+    XH_CAN_v1_OnRxFrame(index, id, extended, data, dlc);
   }
 }
 
@@ -255,7 +255,7 @@ extern "C" void HAL_CAN_TxMailbox0CompleteCallback(CAN_HandleTypeDef *hcan)
 {
   const uint8_t index = IndexOf(hcan);
   if (index < kBusCount) {
-    XH_CAN_OnTxComplete(index);
+    XH_CAN_v1_OnTxComplete(index);
   }
 }
 
@@ -263,7 +263,7 @@ extern "C" void HAL_CAN_TxMailbox1CompleteCallback(CAN_HandleTypeDef *hcan)
 {
   const uint8_t index = IndexOf(hcan);
   if (index < kBusCount) {
-    XH_CAN_OnTxComplete(index);
+    XH_CAN_v1_OnTxComplete(index);
   }
 }
 
@@ -271,7 +271,7 @@ extern "C" void HAL_CAN_TxMailbox2CompleteCallback(CAN_HandleTypeDef *hcan)
 {
   const uint8_t index = IndexOf(hcan);
   if (index < kBusCount) {
-    XH_CAN_OnTxComplete(index);
+    XH_CAN_v1_OnTxComplete(index);
   }
 }
 
@@ -279,7 +279,7 @@ extern "C" void HAL_CAN_ErrorCallback(CAN_HandleTypeDef *hcan)
 {
   const uint8_t index = IndexOf(hcan);
   if (index < kBusCount) {
-    XH_CAN_OnBusError(index, hcan->ErrorCode);
+    XH_CAN_v1_OnBusError(index, hcan->ErrorCode);
   }
 }
 

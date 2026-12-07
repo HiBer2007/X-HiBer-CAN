@@ -77,8 +77,8 @@ typedef struct XH_CAN_Stats {
   uint32_t last_error;
 } XH_CAN_Stats;
 
-XH_Status XH_CAN_Init(const XH_CAN_Config *cfg);
-XH_Status XH_CAN_Start(void);
+XH_Status XH_CAN_v1_Init(const XH_CAN_Config *cfg);
+XH_Status XH_CAN_v1_Start(void);
 
 /**
  * @brief 注册一条逻辑信道。
@@ -89,7 +89,7 @@ XH_Status XH_CAN_Start(void);
  * @param cfg        信道配置，可为 nullptr 使用默认
  * @param out        成功时写入不透明信道句柄
  */
-XH_Status XH_CAN_ChannelRegister(uint8_t bus_index,
+XH_Status XH_CAN_v1_ChannelRegister(uint8_t bus_index,
                                  const char *ns,
                                  uint32_t device_id,
                                  int32_t channel_id,
@@ -97,20 +97,20 @@ XH_Status XH_CAN_ChannelRegister(uint8_t bus_index,
                                  void **out);
 
 /** @brief 按命名查找已注册信道。 */
-void *XH_CAN_ChannelFind(uint8_t bus_index, const char *ns);
+void *XH_CAN_v1_ChannelFind(uint8_t bus_index, const char *ns);
 
 /** @brief 发送一帧（有效载荷 TAG 模式 ≤ 7 B，SUBID 模式 ≤ 8 B）。 */
-XH_Status XH_CAN_Write(void *channel, const void *data, uint8_t len, uint32_t timeout_ms);
+XH_Status XH_CAN_v1_Write(void *channel, const void *data, uint8_t len, uint32_t timeout_ms);
 
 /** @brief 从信道环形缓冲读取一帧，返回实际长度；无数据返回 0。 */
-uint32_t XH_CAN_Read(void *channel, void *data, uint8_t *len_out);
+uint32_t XH_CAN_v1_Read(void *channel, void *data, uint8_t *len_out);
 
 /** @brief 无 RTOS 时的泵（有泵线程时由线程调用，用户无需调用）。 */
-void XH_CAN_Poll(void);
+void XH_CAN_v1_Poll(void);
 
-XH_Status XH_CAN_GetStats(uint8_t bus_index, XH_CAN_Stats *out);
+XH_Status XH_CAN_v1_GetStats(uint8_t bus_index, XH_CAN_Stats *out);
 
-const char *XH_CAN_Version(void);
+const char *XH_CAN_v1_Version(void);
 
 #ifdef __cplusplus
 } /* extern "C" */
