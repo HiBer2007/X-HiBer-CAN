@@ -151,21 +151,41 @@ XH_Status XH_CAN_BSP_Transmit(uint8_t bus_index, uint32_t id, bool extended, con
     return XH_STATUS_STATE_ERR;
   }
 
-  CAN_TxHeaderTypeDef header;
-  for (uint32_t i = 0u; i < sizeof(header); ++i) {
-    reinterpret_cast<uint8_t *>(&header)[i] = 0u;
+  /* 直接写寄存器发帧，不经过 HAL_CAN_AddTxMessage()。
+     原因：HAL 的发送函数要求 hcan->State == HAL_CAN_STATE_READY，一旦该状态被
+     某条路径留在非 READY，发送会永久失败而外设本身完全正常（邮箱全空、ESR=0），
+     表现为"长跑后发送停摆、发送队列被灌满"。与接收侧同一类问题，同样绕开 HAL。 */
+  CAN_TypeDef *can = hcan->Instance;
+  const uint32_t tsr = can->TSR;
+  uint32_t mb;
+  if ((tsr & CAN_TSR_TME0) != 0u) {
+    mb = 0u;
+  } else if ((tsr & CAN_TSR_TME1) != 0u) {
+    mb = 1u;
+  } else if ((tsr & CAN_TSR_TME2) != 0u) {
+    mb = 2u;
+  } else {
+    return XH_STATUS_FULL; /* 三个邮箱都忙，交给上层稍后重试 */
   }
-  header.StdId = extended ? 0u : (id & 0x7FFu);
-  header.ExtId = extended ? (id & 0x1FFFFFFFu) : 0u;
-  header.IDE = extended ? CAN_ID_EXT : CAN_ID_STD;
-  header.RTR = CAN_RTR_DATA;
-  header.DLC = len;
-  header.TransmitGlobalTime = DISABLE;
 
-  uint32_t mailbox = 0u;
-  const HAL_StatusTypeDef status =
-      HAL_CAN_AddTxMessage(hcan, &header, const_cast<uint8_t *>(data), &mailbox);
-  return (status == HAL_OK) ? XH_STATUS_OK : XH_STATUS_FULL;
+  uint8_t payload[8] = {0};
+  for (uint32_t i = 0u; (i < len) && (i < 8u); ++i) {
+    payload[i] = data[i];
+  }
+  can->sTxMailBox[mb].TDTR = static_cast<uint32_t>(len) & 0xFu;
+  can->sTxMailBox[mb].TDLR = static_cast<uint32_t>(payload[0]) |
+                             (static_cast<uint32_t>(payload[1]) << 8) |
+                             (static_cast<uint32_t>(payload[2]) << 16) |
+                             (static_cast<uint32_t>(payload[3]) << 24);
+  can->sTxMailBox[mb].TDHR = static_cast<uint32_t>(payload[4]) |
+                             (static_cast<uint32_t>(payload[5]) << 8) |
+                             (static_cast<uint32_t>(payload[6]) << 16) |
+                             (static_cast<uint32_t>(payload[7]) << 24);
+  /* TIR 必须最后写：写入 TXRQ 才会真正触发发送 */
+  can->sTxMailBox[mb].TIR =
+      extended ? (CAN_TI0R_IDE | ((id & 0x1FFFFFFFu) << CAN_TI0R_EXID_Pos) | CAN_TI0R_TXRQ)
+               : (((id & 0x7FFu) << CAN_TI0R_STID_Pos) | CAN_TI0R_TXRQ);
+  return XH_STATUS_OK;
 }
 
 bool XH_CAN_BSP_IsBusOff(uint8_t bus_index)
