@@ -145,12 +145,12 @@ XH_CAN_ChannelImpl *FindChannel(XH_CAN_BusState *bus, uint32_t device_id, uint8_
 /* ------------------------------------------------------------------------- */
 /* 初始化与启动                                                              */
 /* ------------------------------------------------------------------------- */
-const char *XH_CAN_Version(void)
+const char *CanVersion(void)
 {
   return "0.1.0";
 }
 
-XH_Status XH_CAN_Init(const XH_CAN_Config *cfg)
+XH_Status CanInit(const XH_CAN_Config *cfg)
 {
   if ((cfg == nullptr) || (cfg->buses == nullptr) || (cfg->bus_count == 0u)) {
     return XH_STATUS_ARG_ERR;
@@ -187,7 +187,7 @@ XH_Status XH_CAN_Init(const XH_CAN_Config *cfg)
   return XH_STATUS_OK;
 }
 
-XH_Status XH_CAN_Start(void)
+XH_Status CanStart(void)
 {
   if (!s_initialized) {
     return XH_STATUS_STATE_ERR;
@@ -242,7 +242,7 @@ XH_Status XH_CAN_Start(void)
 /* ------------------------------------------------------------------------- */
 /* 信道注册与查找                                                            */
 /* ------------------------------------------------------------------------- */
-XH_Status XH_CAN_ChannelRegister(uint8_t bus_index,
+XH_Status CanChannelRegister(uint8_t bus_index,
                                  const char *ns,
                                  uint32_t device_id,
                                  int32_t channel_id,
@@ -335,7 +335,7 @@ XH_Status XH_CAN_ChannelRegister(uint8_t bus_index,
   return XH_STATUS_OK;
 }
 
-void *XH_CAN_ChannelFind(uint8_t bus_index, const char *ns)
+void *CanChannelFind(uint8_t bus_index, const char *ns)
 {
   if (!s_initialized || (bus_index >= s_bus_count) || (ns == nullptr)) {
     return nullptr;
@@ -426,7 +426,7 @@ void PumpBus(XH_CAN_BusState *bus)
 
 }  // namespace
 
-XH_Status XH_CAN_Write(void *channel, const void *data, uint8_t len, uint32_t timeout_ms)
+XH_Status CanWrite(void *channel, const void *data, uint8_t len, uint32_t timeout_ms)
 {
   (void)timeout_ms; /* M2：不阻塞等待队列空位，返回 FULL 由调用方重试 */
   auto *ch = static_cast<XH_CAN_ChannelImpl *>(channel);
@@ -459,7 +459,7 @@ XH_Status XH_CAN_Write(void *channel, const void *data, uint8_t len, uint32_t ti
   return XH_STATUS_OK;
 }
 
-uint32_t XH_CAN_Read(void *channel, void *data, uint8_t *len_out)
+uint32_t CanRead(void *channel, void *data, uint8_t *len_out)
 {
   if ((channel == nullptr) || (data == nullptr) || (len_out == nullptr)) {
     return 0u;
@@ -487,7 +487,7 @@ uint32_t XH_CAN_Read(void *channel, void *data, uint8_t *len_out)
   return dlc;
 }
 
-void XH_CAN_Poll(void)
+void CanPoll(void)
 {
   for (uint32_t i = 0u; i < s_bus_count; ++i) {
     XH_CAN_BusState &bus = s_buses[i];
@@ -508,7 +508,7 @@ void XH_CAN_Poll(void)
   }
 }
 
-XH_Status XH_CAN_GetStats(uint8_t bus_index, XH_CAN_Stats *out)
+XH_Status CanGetStats(uint8_t bus_index, XH_CAN_Stats *out)
 {
   if (out == nullptr) {
     return XH_STATUS_PTR_NULL;
@@ -581,7 +581,7 @@ void XH_CAN_OnTxComplete(uint8_t bus_index)
      PumpBus 会移动发送队列元素并改写 txq_count，而线程侧同时可能在 Enqueue
      里做同样的移位——两者并发会把 txq_count 写坏（实测表现：长跑后发送队列
      永久"满"，Enqueue 恒失败、tx_dropped 无限增长，而外设邮箱全空、ESR=0）。
-     这里只置一个标志，真正的推进交给线程里的 XH_CAN_Poll()。 */
+     这里只置一个标志，真正的推进交给线程里的 CanPoll()。 */
   if (bus_index < s_bus_count) {
     s_buses[bus_index].tx_pending = true;
   }
@@ -594,3 +594,82 @@ void XH_CAN_OnBusError(uint8_t bus_index, uint32_t error_code)
   }
   s_buses[bus_index].stats.last_error = error_code;
 }
+
+// ===========================================================================
+// 权威接口（C++）：XH::CAN
+// ===========================================================================
+namespace XH {
+namespace CAN {
+
+XH_Status Bus::Init(const XH_CAN_Config *cfg) { return CanInit(cfg); }
+XH_Status Bus::Start() { return CanStart(); }
+void Bus::Poll() { CanPoll(); }
+XH_Status Bus::Stats(uint8_t bus_index, XH_CAN_Stats *out) { return CanGetStats(bus_index, out); }
+const char *Bus::Version() { return CanVersion(); }
+
+XH_Status Channel::Register(uint8_t bus_index, const char *ns, uint32_t device_id,
+                            int32_t channel_id, const XH_CAN_ChannelCfg *cfg, Channel *out)
+{
+  void *handle = nullptr;
+  const XH_Status st = CanChannelRegister(bus_index, ns, device_id, channel_id, cfg, &handle);
+  if (out != nullptr) {
+    out->handle_ = (st == XH_STATUS_OK) ? handle : nullptr;
+  }
+  return st;
+}
+
+Channel Channel::Find(uint8_t bus_index, const char *ns)
+{
+  return Channel(CanChannelFind(bus_index, ns));
+}
+
+XH_Status Channel::Write(const void *data, uint8_t len, uint32_t timeout_ms)
+{
+  return CanWrite(handle_, data, len, timeout_ms);
+}
+
+uint32_t Channel::Read(void *data, uint8_t *len_out)
+{
+  return CanRead(handle_, data, len_out);
+}
+
+}  // namespace CAN
+}  // namespace XH
+
+// ===========================================================================
+// C 兼容层：只做转调
+// ===========================================================================
+extern "C" {
+
+XH_Status XH_CAN_Init(const XH_CAN_Config *cfg) { return XH::CAN::Bus::Init(cfg); }
+XH_Status XH_CAN_Start(void) { return XH::CAN::Bus::Start(); }
+void XH_CAN_Poll(void) { XH::CAN::Bus::Poll(); }
+XH_Status XH_CAN_GetStats(uint8_t bus_index, XH_CAN_Stats *out) {
+  return XH::CAN::Bus::Stats(bus_index, out);
+}
+const char *XH_CAN_Version(void) { return XH::CAN::Bus::Version(); }
+
+XH_Status XH_CAN_ChannelRegister(uint8_t bus_index, const char *ns, uint32_t device_id,
+                                 int32_t channel_id, const XH_CAN_ChannelCfg *cfg, void **out)
+{
+  XH::CAN::Channel ch;
+  const XH_Status st = XH::CAN::Channel::Register(bus_index, ns, device_id, channel_id, cfg, &ch);
+  if (out != nullptr) {
+    *out = ch.Handle();
+  }
+  return st;
+}
+
+void *XH_CAN_ChannelFind(uint8_t bus_index, const char *ns) {
+  return XH::CAN::Channel::Find(bus_index, ns).Handle();
+}
+
+XH_Status XH_CAN_Write(void *channel, const void *data, uint8_t len, uint32_t timeout_ms) {
+  return XH::CAN::Channel(channel).Write(data, len, timeout_ms);
+}
+
+uint32_t XH_CAN_Read(void *channel, void *data, uint8_t *len_out) {
+  return XH::CAN::Channel(channel).Read(data, len_out);
+}
+
+}  // extern "C"
