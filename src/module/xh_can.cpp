@@ -453,6 +453,8 @@ XH_Status XH_CAN_Write(void *channel, const void *data, uint8_t len, uint32_t ti
     ++ch->bus->stats.tx_dropped;
     return XH_STATUS_FULL;
   }
+  /* 入队后立刻尝试推出去：突发多帧时避免队列在下一个 Poll 前就被填满 */
+  PumpBus(ch->bus);
   return XH_STATUS_OK;
 }
 
