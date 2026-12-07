@@ -3,7 +3,7 @@
  * @brief   X-HiBer-CAN 的权威接口（C++）。
  *
  * 这是**默认接口**：用户与其余 X-HiBer 库都直接用这里的类。
- * `xh_can_c.h` 里的 C 函数是浅封装兼容层，转调这些类，供 C 工程使用。
+ * `xh_can.h` 里的 C 函数是浅封装兼容层，转调这些类，供 C 工程使用。
  *
  * 约定：
  *   - 无虚函数、无异常、无 RTTI、无动态分配；
@@ -13,7 +13,7 @@
 #ifndef XH_CAN_HPP
 #define XH_CAN_HPP
 
-#include "xh_can_c.h"
+#include "xh_can.h"
 
 namespace XH {
 namespace CAN {

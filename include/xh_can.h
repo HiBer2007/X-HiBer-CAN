@@ -1,5 +1,5 @@
 /**
- * @file    xh_can_c.h
+ * @file    xh_can.h
  * @brief   X-HiBer-CAN 的 C ABI 接口。
  *
  * 设计目标：把一条物理 CAN 总线复用给多个内部程序（电机、IMU、遥测、调试…），

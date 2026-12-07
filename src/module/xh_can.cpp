@@ -17,7 +17,7 @@
 #include "xh_ring.h"
 
 #ifdef XH_CAN_USE_CCM
-#include "xh_ccm_c.h"
+#include "xh_ccm.h"
 #endif
 
 namespace {
