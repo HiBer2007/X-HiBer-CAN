@@ -31,6 +31,17 @@ typedef enum XH_CAN_RxMode : int32_t {
   XH_CAN_RX_MODE_CALLBACK = 1  /**< 回调（可在中断上下文直接回调） */
 } XH_CAN_RxMode;
 
+/**
+ * @brief 帧格式（每条信道独立选择，同一总线上可混用）。
+ *
+ *   XH_CAN_FRAME_STD  11 位标准帧，ID ≤ 0x7FF
+ *   XH_CAN_FRAME_EXT  29 位扩展帧，ID ≤ 0x1FFFFFFF
+ */
+typedef enum XH_CAN_FrameFormat : int32_t {
+  XH_CAN_FRAME_STD = 0,
+  XH_CAN_FRAME_EXT = 1
+} XH_CAN_FrameFormat;
+
 /** @brief 一条总线（对应一个 CAN_HandleTypeDef）。 */
 typedef struct XH_CAN_BusCfg {
   void *hcan;            /**< CAN_HandleTypeDef*（BSP 层解释） */
@@ -50,6 +61,7 @@ typedef struct XH_CAN_ChannelCfg {
   uint8_t priority;        /**< 发送排队优先级（大者优先） */
   uint16_t rx_ring_size;   /**< 接收环形缓冲字节数（0 = 默认 256） */
   bool use_ccm;            /**< 该信道缓冲放入 CCM */
+  XH_CAN_FrameFormat format; /**< 帧格式：标准帧 / 扩展帧 */
   XH_CAN_RxMode rx_mode;   /**< 接收分发方式 */
   void (*on_rx)(void *channel, const uint8_t *data, uint8_t len); /**< 仅 CALLBACK 模式 */
   void *on_rx_ctx;         /**< 回调上下文（nullptr 时传 channel） */

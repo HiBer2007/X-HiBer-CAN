@@ -93,11 +93,21 @@ XH_Status XH_CAN_BSP_SetFilters(uint8_t bus_index,
     filter.FilterBank = s_next_bank[bus_index];
     filter.FilterMode = CAN_FILTERMODE_IDMASK;
     filter.FilterScale = CAN_FILTERSCALE_32BIT;
-    /* 标准帧 ID 占据 32 位过滤器的高 11 位 */
-    filter.FilterIdHigh = static_cast<uint16_t>((specs[i].id << 5) & 0xFFFFu);
-    filter.FilterIdLow = 0u;
-    filter.FilterMaskIdHigh = static_cast<uint16_t>((specs[i].mask << 5) & 0xFFFFu);
-    filter.FilterMaskIdLow = 0u;
+    if (specs[i].extended) {
+      /* 扩展帧：29 位 ID 放在 [31:3]，IDE 位（bit2）置 1 并纳入掩码 */
+      const uint32_t id = specs[i].id & 0x1FFFFFFFu;
+      const uint32_t mask = specs[i].mask & 0x1FFFFFFFu;
+      filter.FilterIdHigh = static_cast<uint16_t>((id >> 13) & 0xFFFFu);
+      filter.FilterIdLow = static_cast<uint16_t>(((id & 0x1FFFu) << 3) | CAN_ID_EXT);
+      filter.FilterMaskIdHigh = static_cast<uint16_t>((mask >> 13) & 0xFFFFu);
+      filter.FilterMaskIdLow = static_cast<uint16_t>(((mask & 0x1FFFu) << 3) | CAN_ID_EXT);
+    } else {
+      /* 标准帧：11 位 ID 放在 [31:21]，IDE 位为 0 */
+      filter.FilterIdHigh = static_cast<uint16_t>((specs[i].id << 5) & 0xFFFFu);
+      filter.FilterIdLow = 0u;
+      filter.FilterMaskIdHigh = static_cast<uint16_t>((specs[i].mask << 5) & 0xFFFFu);
+      filter.FilterMaskIdLow = 0u;
+    }
     filter.FilterFIFOAssignment = CAN_RX_FIFO0;
     filter.FilterActivation = ENABLE;
     filter.SlaveStartFilterBank = 14u;
@@ -130,7 +140,8 @@ XH_Status XH_CAN_BSP_StartBus(uint8_t bus_index)
   return XH_STATUS_OK;
 }
 
-XH_Status XH_CAN_BSP_Transmit(uint8_t bus_index, uint32_t std_id, const uint8_t *data, uint8_t len)
+XH_Status XH_CAN_BSP_Transmit(uint8_t bus_index, uint32_t id, bool extended, const uint8_t *data,
+                              uint8_t len)
 {
   if ((bus_index >= kBusCount) || (data == nullptr) || (len > 8u)) {
     return XH_STATUS_ARG_ERR;
@@ -144,9 +155,9 @@ XH_Status XH_CAN_BSP_Transmit(uint8_t bus_index, uint32_t std_id, const uint8_t 
   for (uint32_t i = 0u; i < sizeof(header); ++i) {
     reinterpret_cast<uint8_t *>(&header)[i] = 0u;
   }
-  header.StdId = std_id & 0x7FFu;
-  header.ExtId = 0u;
-  header.IDE = CAN_ID_STD;
+  header.StdId = extended ? 0u : (id & 0x7FFu);
+  header.ExtId = extended ? (id & 0x1FFFFFFFu) : 0u;
+  header.IDE = extended ? CAN_ID_EXT : CAN_ID_STD;
   header.RTR = CAN_RTR_DATA;
   header.DLC = len;
   header.TransmitGlobalTime = DISABLE;
@@ -191,8 +202,10 @@ extern "C" void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
   CAN_RxHeaderTypeDef header;
   uint8_t data[8];
   while (HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &header, data) == HAL_OK) {
-    if (header.IDE == CAN_ID_STD) {
-      XH_CAN_OnRxFrame(index, header.StdId, data, static_cast<uint8_t>(header.DLC));
+    if (header.IDE == CAN_ID_EXT) {
+      XH_CAN_OnRxFrame(index, header.ExtId, true, data, static_cast<uint8_t>(header.DLC));
+    } else {
+      XH_CAN_OnRxFrame(index, header.StdId, false, data, static_cast<uint8_t>(header.DLC));
     }
   }
 }

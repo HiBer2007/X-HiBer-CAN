@@ -11,10 +11,11 @@
 extern "C" {
 #endif
 
-/** @brief 一条硬件过滤器规格（标准帧 11 位 ID）。 */
+/** @brief 一条硬件过滤器规格（标准帧 11 位或扩展帧 29 位）。 */
 typedef struct XH_CAN_BSP_FilterSpec {
-  uint16_t id;   /**< 期望匹配的 ID 位 */
-  uint16_t mask; /**< 1 = 必须匹配该位 */
+  uint32_t id;    /**< 期望匹配的 ID */
+  uint32_t mask;  /**< 1 = 必须匹配该位 */
+  bool extended;  /**< false = 11 位标准帧，true = 29 位扩展帧 */
 } XH_CAN_BSP_FilterSpec;
 
 /** @brief 绑定并启动一条总线（时钟/GPIO 由 CubeMX 的 MSP 负责）。 */
@@ -29,7 +30,11 @@ XH_Status XH_CAN_BSP_SetFilters(uint8_t bus_index,
 XH_Status XH_CAN_BSP_StartBus(uint8_t bus_index);
 
 /** @brief 立即发送一帧；无空闲 mailbox 时返回 XH_STATUS_FULL。 */
-XH_Status XH_CAN_BSP_Transmit(uint8_t bus_index, uint32_t std_id, const uint8_t *data, uint8_t len);
+XH_Status XH_CAN_BSP_Transmit(uint8_t bus_index,
+                              uint32_t id,
+                              bool extended,
+                              const uint8_t *data,
+                              uint8_t len);
 
 /** @brief 查询总线是否处于 bus-off。 */
 bool XH_CAN_BSP_IsBusOff(uint8_t bus_index);
@@ -38,7 +43,8 @@ bool XH_CAN_BSP_IsBusOff(uint8_t bus_index);
 XH_Status XH_CAN_BSP_Recover(uint8_t bus_index);
 
 /* ---- 下列钩子由模块层实现，BSP 在 HAL 回调里调用 ---- */
-void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t std_id, const uint8_t *data, uint8_t len);
+void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8_t *data,
+                      uint8_t len);
 void XH_CAN_OnTxComplete(uint8_t bus_index);
 void XH_CAN_OnBusError(uint8_t bus_index, uint32_t error_code);
 
