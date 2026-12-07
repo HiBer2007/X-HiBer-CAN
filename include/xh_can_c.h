@@ -91,7 +91,7 @@ XH_Status XH_CAN_Start(void);
  */
 XH_Status XH_CAN_ChannelRegister(uint8_t bus_index,
                                  const char *ns,
-                                 uint16_t device_id,
+                                 uint32_t device_id,
                                  int32_t channel_id,
                                  const XH_CAN_ChannelCfg *cfg,
                                  void **out);

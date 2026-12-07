@@ -62,7 +62,7 @@ struct XH_CAN_ChannelImpl {
   XH_CAN_ChannelImpl *next;
   XH_CAN_BusState *bus;
   char ns[kNameMax];
-  uint16_t device_id;
+  uint32_t device_id;
   uint8_t ch_id;
   uint8_t priority;
   XH_CAN_FrameFormat format;
@@ -120,12 +120,12 @@ uint8_t *AllocRxBuffer(uint32_t size, bool use_ccm)
   return p;
 }
 
-inline uint32_t BucketOf(uint16_t device_id)
+inline uint32_t BucketOf(uint32_t device_id)
 {
   return static_cast<uint32_t>(device_id) & (kBuckets - 1u);
 }
 
-XH_CAN_ChannelImpl *FindChannel(XH_CAN_BusState *bus, uint16_t device_id, uint8_t ch_id,
+XH_CAN_ChannelImpl *FindChannel(XH_CAN_BusState *bus, uint32_t device_id, uint8_t ch_id,
                                 XH_CAN_FrameFormat format)
 {
   if (bus == nullptr) {
@@ -243,7 +243,7 @@ XH_Status XH_CAN_Start(void)
 /* ------------------------------------------------------------------------- */
 XH_Status XH_CAN_ChannelRegister(uint8_t bus_index,
                                  const char *ns,
-                                 uint16_t device_id,
+                                 uint32_t device_id,
                                  int32_t channel_id,
                                  const XH_CAN_ChannelCfg *cfg,
                                  void **out)
@@ -531,7 +531,7 @@ void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8
   const XH_CAN_FrameFormat format = extended ? XH_CAN_FRAME_EXT : XH_CAN_FRAME_STD;
   const uint32_t id_mask = extended ? 0x1FFFFFFFu : 0x7FFu;
 
-  uint16_t device_id;
+  uint32_t device_id;
   uint8_t ch_id;
   const uint8_t *payload;
   uint8_t plen;
@@ -540,12 +540,12 @@ void XH_CAN_OnRxFrame(uint8_t bus_index, uint32_t id, bool extended, const uint8
       ++bus.stats.rx_dropped;
       return;
     }
-    device_id = static_cast<uint16_t>(id & id_mask);
+    device_id = id & id_mask;
     ch_id = data[0];
     payload = data + 1;
     plen = static_cast<uint8_t>(len - 1u);
   } else {
-    device_id = static_cast<uint16_t>((id >> bus.ch_bits) & id_mask);
+    device_id = (id >> bus.ch_bits) & id_mask;
     ch_id = static_cast<uint8_t>(id & ((1u << bus.ch_bits) - 1u));
     payload = data;
     plen = len;
