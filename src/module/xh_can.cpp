@@ -29,7 +29,7 @@ constexpr uint32_t kMaxBuses = 2u;
 constexpr uint32_t kMaxChannels = 32u;
 constexpr uint32_t kBuckets = 64u;
 constexpr uint32_t kNameMax = 24u;
-constexpr uint32_t kTxQueueLen = 16u;
+constexpr uint32_t kTxQueueLen = 64u;
 constexpr uint32_t kRxArenaBytes = 4096u;
 constexpr uint32_t kDefaultRingBytes = 256u;
 
