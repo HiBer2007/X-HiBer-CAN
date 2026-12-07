@@ -17,6 +17,8 @@
 
 namespace XH {
 namespace CAN {
+/** @brief 当前默认 API 版本；将来加 v2 时把 inline 从 v1 换成 v2 即可切换默认版本。 */
+inline namespace v1 {
 
 /** @brief 一条 CAN 总线（初始化、启动、泵、统计）。 */
 class Bus {
@@ -59,6 +61,7 @@ class Channel {
   void *handle_ = nullptr;
 };
 
+}  // namespace v1
 }  // namespace CAN
 }  // namespace XH
 
