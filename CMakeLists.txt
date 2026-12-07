@@ -1,9 +1,9 @@
 # -----------------------------------------------------------------------------
 # X-HiBer-CAN —— STM32 bxCAN 的信道管理与复用：一个设备 ID 承载多个内部程序的多条逻辑信道。
 #
-# 依赖：X-HiBer-Base（核心 + OS）
+# 依赖：X-HiBer-OS（核心 + OS）
 # 用法：
-#   add_subdirectory(submodules/X-HiBer-Base)
+#   add_subdirectory(submodules/X-HiBer-OS)
 #   add_subdirectory(submodules/X-HiBer-CAN)
 #   target_link_libraries(app PRIVATE xhiber_can)
 # -----------------------------------------------------------------------------
@@ -30,7 +30,7 @@ target_include_directories(xhiber_can PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
 target_include_directories(xhiber_can PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/bsp)
-target_link_libraries(xhiber_can PUBLIC xhiber_base xhiber_base_os)
+target_link_libraries(xhiber_can PUBLIC xhiber_os)
 # 若宿主工程提供 stm32cubemx 接口目标（STM32CubeMX 生成的工程），
 # 自动继承其包含路径与编译宏（FreeRTOS / CMSIS / HAL 头文件）。
 if(TARGET stm32cubemx)
