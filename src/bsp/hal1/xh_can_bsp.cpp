@@ -199,14 +199,35 @@ extern "C" void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
   if (index >= kBusCount) {
     return;
   }
-  CAN_RxHeaderTypeDef header;
-  uint8_t data[8];
-  while (HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &header, data) == HAL_OK) {
-    if (header.IDE == CAN_ID_EXT) {
-      XH_CAN_OnRxFrame(index, header.ExtId, true, data, static_cast<uint8_t>(header.DLC));
-    } else {
-      XH_CAN_OnRxFrame(index, header.StdId, false, data, static_cast<uint8_t>(header.DLC));
-    }
+  /* 直接读寄存器排空 FIFO0，不经过 HAL_CAN_GetRxMessage()。
+     原因：HAL 的取帧函数要求 hcan->State == HAL_CAN_STATE_READY，一旦该状态被某条
+     路径（bus-off 恢复、HAL_CAN_Stop/Start 中途）留在非 READY，排空循环会立刻退出；
+     而 RX FIFO 的消息挂起中断是电平触发，于是中断反复空转、FIFO 永久占满，
+     表现为"运行几万帧后接收彻底停摆"（实测缺陷）。直接读寄存器既绕开该状态依赖，
+     也比走 HAL 更快，适合中断上下文。 */
+  CAN_TypeDef *can = hcan->Instance;
+  uint32_t guard = 32u; /* 单次最多排 32 帧，避免异常情况下长时间占用中断 */
+  while (((can->RF0R & CAN_RF0R_FMP0) != 0u) && (guard-- != 0u)) {
+    const uint32_t rir = can->sFIFOMailBox[0].RIR;
+    const uint32_t rdtr = can->sFIFOMailBox[0].RDTR;
+    const uint32_t rdlr = can->sFIFOMailBox[0].RDLR;
+    const uint32_t rdhr = can->sFIFOMailBox[0].RDHR;
+    uint8_t data[8];
+    data[0] = static_cast<uint8_t>(rdlr & 0xFFu);
+    data[1] = static_cast<uint8_t>((rdlr >> 8) & 0xFFu);
+    data[2] = static_cast<uint8_t>((rdlr >> 16) & 0xFFu);
+    data[3] = static_cast<uint8_t>((rdlr >> 24) & 0xFFu);
+    data[4] = static_cast<uint8_t>(rdhr & 0xFFu);
+    data[5] = static_cast<uint8_t>((rdhr >> 8) & 0xFFu);
+    data[6] = static_cast<uint8_t>((rdhr >> 16) & 0xFFu);
+    data[7] = static_cast<uint8_t>((rdhr >> 24) & 0xFFu);
+    const bool extended = (rir & CAN_RI0R_IDE) != 0u;
+    const uint32_t id = extended ? ((rir & CAN_RI0R_EXID) >> CAN_RI0R_EXID_Pos)
+                                 : ((rir & CAN_RI0R_STID) >> CAN_RI0R_STID_Pos);
+    const uint8_t dlc = static_cast<uint8_t>(rdtr & CAN_RDT0R_DLC);
+    /* 释放 FIFO 输出邮箱，必须放在取完数据之后 */
+    SET_BIT(can->RF0R, CAN_RF0R_RFOM0);
+    XH_CAN_OnRxFrame(index, id, extended, data, dlc);
   }
 }
 
