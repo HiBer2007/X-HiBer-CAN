@@ -233,6 +233,16 @@ void App_Run(void)
 | --- | --- |
 | [docs/quickstart.md](docs/quickstart.md) | 引入 → 初始化时序 → 跑通收发，精简流程 |
 
+## 性能与资源开销
+
+以下数值在 STM32F407 @168 MHz、`-Os` 优化、DWT 周期计数（`XH_OS_v1_CycleCount`）、每项 512 轮取 min/avg 的条件下测得；链接期占用取自真实固件 Release 映像的逐库统计。
+
+| 操作 | 最小 | 平均 | 折算 |
+| --- | --- | --- | --- |
+| `Write` 8 字节载荷入队 | 95 周期 | 106 | ≈0.57 µs |
+
+资源：FLASH 2922 B / SRAM 9695 B（`-Os` 实测固件映像）；`use_ccm=true` 的接收环等缓冲在运行期向 X-HiBer-CCM 池申请，不占链接期 SRAM。
+
 ## 版本
 
 `0.1.0`（`XH_CAN_v1_Version()` / `XH::CAN::Bus::Version()`）。
