@@ -104,7 +104,8 @@ uint8_t *AllocRxBuffer(uint32_t size, bool use_ccm)
 {
 #ifdef XH_CAN_USE_CCM
   if (use_ccm) {
-    void *p = XH_CCM_v1_AllocAligned(size, 8u);
+    /* 登记占用者名：CCM Walk / 调试器能看到"这块是谁的" */
+    void *p = XH_CCM_v1_AllocAlignedTagged(size, 8u, "can.rx_ring");
     if (p != nullptr) {
       return static_cast<uint8_t *>(p);
     }
